@@ -1,0 +1,67 @@
+name: Microsoft SMS Verification via 5sim
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify_microsoft_sms:
+    runs-on: ubuntu-latest
+    env:
+      FIVESIM_API_KEY: ${{ secrets.FIVESIM_API_KEY }}
+
+    steps:
+      - name: Install jq for JSON parsing
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Purchase virtual number from 5sim
+        id: purchase
+        run: |
+          echo "Purchasing virtual number for Microsoft in England (Virtual60)..."
+          response=$(curl -s -X POST "https://5sim.net/v1/user/buy/activation" \
+            -H "Authorization: Bearer $FIVESIM_API_KEY" \
+            -d "service=ms" \
+            -d "country=gb" \
+            -d "operator=virtual60")
+          echo "Response: $response"
+          order_id=$(echo "$response" | jq -r '.id')
+          phone_number=$(echo "$response" | jq -r '.phone')
+          if [ "$order_id" = "null" ] || [ -z "$order_id" ]; then
+            echo "Failed to purchase number. Exiting."
+            exit 1
+          fi
+          echo "ORDER_ID=$order_id" >> $GITHUB_ENV
+          echo "PHONE_NUMBER=$phone_number" >> $GITHUB_ENV
+          echo "Purchased number: $phone_number, Order ID: $order_id"
+
+      - name: Poll for SMS code (up to 15 minutes)
+        id: poll_sms
+        run: |
+          echo "Polling for SMS code..."
+          for i in {1..30}; do
+            response=$(curl -s -X GET "https://5sim.net/v1/user/check/$ORDER_ID" \
+              -H "Authorization: Bearer $FIVESIM_API_KEY")
+            sms_text=$(echo "$response" | jq -r '.sms[0].text // empty')
+            if [ -n "$sms_text" ]; then
+              echo "SMS received: $sms_text"
+              # Extract 4-digit code from SMS text
+              smscode=$(echo "$sms_text" | grep -oE '[0-9]{4}')
+              if [ -n "$smscode" ]; then
+                echo "Extracted SMS code: $smscode"
+                echo "SMS_CODE=$smscode" >> $GITHUB_ENV
+                break
+              fi
+            fi
+            echo "No SMS yet, waiting 30 seconds... ($i/30)"
+            sleep 30
+          done
+
+          if [ -z "$smscode" ]; then
+            echo "Failed to receive SMS code within 15 minutes."
+            exit 1
+          fi
+
+      - name: Use SMS code for Microsoft account authorization
+        run: |
+          echo "Using SMS code $SMS_CODE for Microsoft account authorization"
+          # Insert your Microsoft authorization commands here, for example:
+          # curl -X POST https://login.microsoftonline.com/... -d "code=$SMS_CODE"
